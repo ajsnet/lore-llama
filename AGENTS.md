@@ -23,7 +23,7 @@ These are user-law, not etiquette. Violating them has cost boxes and hours.
    Bash for thin glue only (see REASONING.md R18).
 6. **Hosts.** No self-hosted runners exist anymore (the old runner LXC
    is offline indefinitely — do not plan around it; the hosted
-   build-only workflow is self-sufficient, R33). SSH from
+   build workflow is self-sufficient, R33). SSH from
    the dev box reaches the service host: read-only checks are fine;
    NEVER start/stop/restart its `llama-cpp` service except at a
    deliberate user-directed step (it serves the model agent sessions

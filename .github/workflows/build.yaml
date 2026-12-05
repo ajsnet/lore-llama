@@ -9,7 +9,8 @@
 # bespoke build exists (CUDA 13 dropped it), hence the package name.
 #
 # POLICY:
-# - triggers: workflow_dispatch ONLY (no on-push; `gh workflow run build-only`).
+# - triggers: workflow_dispatch AND a weekly schedule (no on-push).
+#   `gh workflow run build` for manual builds/backfills.
 # - concurrency: 1 (repo policy).
 # - no per-run artifacts (R28): the RELEASES are the distribution surface;
 #   publish is the final step of the build job, retaining the 3 newest nightly-b*.
@@ -17,7 +18,7 @@
 #   publish step's env only. The check's nightly-existence READ also uses the
 #   PAT (R27/R29: release API reads 403 under the JWT here too). Workflow
 #   permissions stay `contents: read` everywhere.
-name: build-only
+name: build
 
 on:
   workflow_dispatch:
@@ -31,9 +32,12 @@ on:
         required: false
         type: boolean
         default: false
+  schedule:
+    # Weekly: Sunday 04:00 UTC. The check job skips if upstream hasn't moved.
+    - cron: "0 4 * * 0"
 
 concurrency:
-  group: build-only
+  group: build
   cancel-in-progress: false
 
 permissions:

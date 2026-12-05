@@ -1,16 +1,18 @@
-# Promote a fleet-proven nightly-b* release to a FINAL llama-cpp-b* release.
+# Promote a nightly-b* release to a FINAL llama-cpp-b* release.
 #
 # The source is the nightly RELEASE (its 4 assets), NOT a workflow run:
-# build-only uploads no run-artifacts by design (R28) — the releases ARE
+# build uploads no run-artifacts by design (R28) — the releases ARE
 # the distribution surface. This lane is the promotion half of the two-
 # lane pipeline (docs/nightly-release-design.md §4, REASONING.md R52):
 #
-#   gh workflow run build-only        -> nightly-bNNN (prerelease)
-#   ... operator proves it on the fleet ...
-#   gh workflow run release-latest    -> llama-cpp-bNNN (final) + prune
+#   schedule / gh workflow run build  -> nightly-bNNN (prerelease)
+#                                       |
+#   on: workflow_run (build success)  -> llama-cpp-bNNN (final) + prune
+#   OR gh workflow run release-latest -> manual promotion
 #
-# POLICY (same hard rules as build-only):
-# - triggers: workflow_dispatch ONLY (no on-push), concurrency 1.
+# POLICY (same hard rules as build):
+# - triggers: workflow_dispatch AND workflow_run (build success) (no on-push),
+#   concurrency 1.
 # - no rebuild: download, verify, re-upload. ~75 MB total, minutes.
 # - Retention: keep the 3 newest llama-cpp-b*, prune the rest
 #   (prefix-guarded — the two lanes never touch each other's tags;
@@ -28,6 +30,9 @@ on:
         description: "nightly-b* tag to promote (default: newest nightly-b*)"
         required: false
         default: ""
+  workflow_run:
+    workflows: ["build"]
+    types: [completed]
 
 concurrency:
   group: release-latest
@@ -38,7 +43,9 @@ permissions:
 
 jobs:
   promote:
-    runs-on: ubuntu-24.04   # only needs the gh CLI; same pin as build-only
+    # Auto-promote only on a successful build; manual dispatch always runs.
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-24.04   # only needs the gh CLI; same pin as build
     timeout-minutes: 15
     steps:
       # nightly-bNNN -> final tag llama-cpp-bNNN, plus the --target SHA
@@ -71,7 +78,7 @@ jobs:
           echo "target=$target"      >> "$GITHUB_OUTPUT"
           echo "final=llama-cpp-${tag#nightly-}" >> "$GITHUB_OUTPUT"
 
-      # All 4 assets, bare names (build-only publishes them that way so
+      # All 4 assets, bare names (build publishes them that way so
       # `sha256sum -c` works next to each).
       - name: Download nightly assets
         env:
@@ -108,8 +115,10 @@ jobs:
           cat > notes.md <<EOF
           llama.cpp ${bver} (CPU/OpenBLAS + CUDA sm_60 Pascal), unified build.
 
-          FINAL release: promoted from ${nightly} after validation on the
-          operator's live fleet (the fleet IS the validation bar, R39).
+          FINAL release: auto-promoted from ${nightly} after a successful
+          CI build. GPU validation is the operator's responsibility; this
+          hosted build compiles the sm_60 CUDA path but cannot exercise it
+          on GitHub's CPU-only runners (REASONING.md R59).
           Built from llama-pascal ${{ steps.resolve.outputs.target }};
           upstream release: https://github.com/ggml-org/llama.cpp/releases/tag/${bver}
 
@@ -154,7 +163,7 @@ jobs:
           # Retention (R52): keep the 3 newest llama-cpp-b*, delete the
           # rest. Prefix filter + publishedAt descending sort is the
           # invariant: nightly-b* / any other release is unreachable by
-          # this prune (same pattern as build-only's nightly prune).
+          # this prune (same pattern as build's nightly prune).
           gh release list --limit 100 --json tagName,publishedAt \
             | jq -r '.[] | select(.tagName | startswith("llama-cpp-b"))
                      | "\(.publishedAt) \(.tagName)"' \

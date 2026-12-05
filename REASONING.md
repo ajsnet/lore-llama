@@ -1253,6 +1253,32 @@ MIT LICENSE added.
   llama-pascal) remains. 4f (build-only RELEASE_TOKEN validation)
   deferred by the user until post-rename.
 
+## R59 — 2026-12-05 — tags: ci, workflow, auto-promote, schedule, naming — STATUS: final
+
+Unified the release pipeline: `build-only.yaml` is renamed to
+`build.yaml`, a weekly cron (`0 4 * * 0`) is added, and a successful
+`build` run now auto-triggers `release-latest` via `on.workflow_run`.
+
+- **No CPU-only smoke test.** GitHub-hosted runners have no GPU, so an
+  inference smoke test (e.g. `scripts/test.py`) could only validate the
+  CPU path. That adds `libcuda1` install + HuggingFace download + model
+  flakiness for little extra signal; upstream compile-time breaks are
+  the dominant failure mode, and the build already proves the sm_60 CUDA
+  path links. GPU validation remains the operator's responsibility.
+- **Rename `build-only` → `build`.** The old name implied "no publish,"
+  but the workflow has always published a `nightly-b*` prerelease in-job
+  (R28). The new name matches the actual lane.
+- **Auto-promote on green.** `release-latest.yaml` now triggers on
+  `workflow_run: workflows: ["build"], types: [completed]` and the
+  `promote` job runs only when `conclusion == 'success'`. Manual
+  `workflow_dispatch` is preserved for backfills. Final-release notes no
+  longer claim "fleet-proven"; they state the build succeeded in CI and
+  GPU validation is operator-side.
+- **Weekly schedule.** The cron drives `build`; `nightly_check.py` skips
+  when upstream hasn't moved, so most weeks are no-ops.
+- **Tracked docs updated:** `README.md`, `docs/nightly-release-design.md`,
+  `AGENTS.md`, `scripts/build.py` `@BUILD_HOST@` string.
+
 ## Quick failure-signature table (grep this first, then jump to R-entry)
 
 | Grep for this | Meaning | Read this |

@@ -9,7 +9,7 @@ Host facts (see REASONING.md R1/R2 for the build, R20a/b for paths):
   - Local dev box: Debian 13 (trixie), i9-14900K (16 vCPU), ~33 GB RAM.
     CUDA 12.9 toolkit at /usr/local/cuda-12.9 (12.x is the LAST line supporting
     sm_60; CUDA 13 dropped Pascal. Do NOT "upgrade" to 13.x — REASONING.md R2).
-  - Hosted build (build-only.yaml, ubuntu-24.04): CUDA 12.9 as DEBs
+  - Hosted build (build.yaml, ubuntu-24.04): CUDA 12.9 as DEBs
     (cuda-nvcc-12-9 + cuda-cudart-12-9 + cuda-crt-12-9 + libcublas-12-9 +
     libcublas-dev-12-9 from NVIDIA's ubuntu2404 repo — cuBLAS is required to
     link ggml-cuda, REASONING.md R5). Same install root,
@@ -606,7 +606,7 @@ def _build_deb_impl(tag: str, stamp: str,
     installed_size_kb = max(sum(p.stat().st_size for p in files) // 1024 + 1, 1)
     control = control_tmpl.replace("@VERSION@", deb_version)
     control = control.replace("@INSTALLED_SIZE_KB@", str(installed_size_kb))
-    control = control.replace("@BUILD_HOST@", f"Ubuntu 24.04 (GitHub-hosted runner) via llama-pascal build-only workflow; build-info tag={tag} date={stamp}")
+    control = control.replace("@BUILD_HOST@", f"Ubuntu 24.04 (GitHub-hosted runner) via llama-pascal build workflow; build-info tag={tag} date={stamp}")
     (stage / "DEBIAN/control").write_text(control)
 
     deb = OUT_DIR / f"{DEB_PKG}_{deb_version}_amd64.deb"
@@ -657,7 +657,7 @@ def main() -> int:
         missing.append(str(CUDA_HOME / "bin" / "nvcc"))
     if missing:
         print(f"ERROR: missing build dependencies: {' '.join(missing)}", file=sys.stderr)
-        print("Local: deps should already be installed. Hosted: build-only.yaml installs it.", file=sys.stderr)
+        print("Local: deps should already be installed. Hosted: build.yaml installs it.", file=sys.stderr)
         print("cuda-nvcc-12-9 cuda-cudart-12-9 cuda-crt-12-9 from NVIDIA's ubuntu2404 repo.", file=sys.stderr)
         return 2
     if not shutil.which("nvidia-smi"):

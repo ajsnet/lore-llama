@@ -45,11 +45,11 @@ llama.cpp binary runs on P100s, so this repo is the source of that build.
 ## Building
 
 ```sh
-gh workflow run build-only            # latest upstream release (bNNNN)
-gh workflow run build-only -f llama_tag=bNNNN   # pinned tag
+gh workflow run build                 # latest upstream release (bNNNN)
+gh workflow run build -f llama_tag=bNNNN   # pinned tag
 ```
 
-The `build-only` workflow is check→build→publish. On green, the build's
+The `build` workflow is check→build→publish. On green, the build's
 release is published **in the run itself** as a versioned prerelease:
 
 - Release tag `nightly-bNNNN` (prerelease, never `latest`), `--target`
@@ -62,7 +62,12 @@ release is published **in the run itself** as a versioned prerelease:
   prune is prefix-guarded so a final `llama-cpp-b*` release can never be
   touched.
 
-### Promoting a fleet-proven build
+A green `build` run automatically triggers `release-latest`, which
+promotes the fresh `nightly-bNNNN` to a final `llama-cpp-bNNNN` release.
+You can still dispatch `release-latest` manually for backfills or to
+promote a specific nightly.
+
+### Promoting a build
 
 ```sh
 gh workflow run release-latest                     # newest nightly-b*
@@ -75,8 +80,9 @@ verifies every checksum (`sha256sum -c` — the one real verification
 step in the pipeline), re-publishes them under the final tag, and keeps
 only the **3 newest** `llama-cpp-b*` (older finals are pruned; same
 prefix-guarded retention as the nightly lane). It never rebuilds and
-never touches the nightly. Both lanes are manual dispatch only: a build
-is promoted when YOU have proven it on your fleet, never on a schedule.
+never touches the nightly. Auto-promotion runs on a weekly schedule
+(Sunday 04:00 UTC) and can be triggered manually; the check job skips if
+upstream hasn't moved.
 
 Release API writes run under a repo-scoped PAT secret; everything else
 under the default token (see `docs/nightly-release-design.md` and
@@ -152,7 +158,7 @@ confirmed). The only open gap is the no-driver `libcuda.so.1` load case
   `models/TINY-GGUF.md`.
 - **No CI validation lane.** GPU validation is not a CI job — it happens
   on the operator's live fleet (the Debian 13 LXC on Proxmox with
-  passthrough P100s, see "Tested on"); the hosted build-only workflow is
+  passthrough P100s, see "Tested on"); the hosted `build` workflow is
   self-sufficient.
 - All workflow runs are manual (`workflow_dispatch`) or scheduled,
   `concurrency: 1`.
@@ -163,7 +169,7 @@ confirmed). The only open gap is the no-driver `libcuda.so.1` load case
 scripts/       build.py (The Build), nightly_check.py, test.py, sanity.py
 deb-src/       deb staging TREE for --with-deb (see deb-src/README.md)
 models/        smoke model pin
-.github/       build-only.yaml (build lane), release-latest.yaml (promotion lane)
+.github/       build.yaml (build lane), release-latest.yaml (promotion lane)
 ```
 
 ## Credits
