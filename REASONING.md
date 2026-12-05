@@ -1228,6 +1228,31 @@ Fixed in `1045c45`, pushed same session.
   refs stay valid; no PII found in it). HANDOFF.md disposition =
   user call (transient scratch; either untrack or scrub like the rest).
 
+## R58 — 2026-12-05 — tags: public, history-wipe, tags, releases — STATUS: final (repo public; history wiped)
+
+Step 4 executed on explicit go (user decisions that day): AGENTS/
+REASONING stay tracked with generic machine names ("old LXC" /
+"service host"); HANDOFF.md untracked + gitignored (kept locally);
+`scripts/perf/llama_perf.py` deleted (user holds an out-of-repo copy);
+MIT LICENSE added.
+
+- Orphan `public` → single "initial public commit" `4131378`,
+  force-pushed to main. Pre-wipe history lives ONLY in the local
+  `private-history` branch — never push it.
+- **Key finding: tags keep old history reachable.** 13 old tags were
+  local-only stragglers, but 3 WERE remote (nightly-b11936,
+  selftest-r56a/c) and had to be deleted; the 3 kept tags
+  (llama-cpp-b11936, nightly-b11723, nightly-b13002) force-updated
+  to the new HEAD. Check `git ls-remote` before AND after any wipe.
+- **`gh release edit --target <new-SHA>` WORKS with the release
+  token** (new SHAs fine; old SHAs 403 — R56 consistent). All 3
+  releases re-pointed to `4131378`; nightly-b11936 release dropped
+  (superseded by the final; user call).
+- Repo made public: `gh repo edit --visibility public` (the
+  `--public` flag does not exist). Step 5 (rename lore-llama →
+  llama-pascal) remains. 4f (build-only RELEASE_TOKEN validation)
+  deferred by the user until post-rename.
+
 ## Quick failure-signature table (grep this first, then jump to R-entry)
 
 | Grep for this | Meaning | Read this |
