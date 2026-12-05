@@ -1,19 +1,23 @@
 # llama-pascal
 
-A repeatable pipeline that builds the latest **llama.cpp release** as ONE
-unified binary — **CPU/OpenBLAS + CUDA sm_60 (P100)** — on GitHub-hosted
+A repeatable pipeline that builds the latest **llama.cpp release**  — 
+**CPU/OpenBLAS + CUDA sm_60 (P100)** — on GitHub-hosted
 runners, and packages it two ways: a binaries **tarball** and a
 **`llama-cpp-pascal`** Debian package.
 
 Why it exists: **CUDA 13 dropped Pascal (sm_60)**. No stock or upstream
 llama.cpp binary runs on P100s, so this repo is the source of that build.
 
+Older NVidia Tesla / P100 GPUs are widely available 2nd hand (see: 
+newegg.com) for relatively low $/vram costs and are better than CPU 
+inference.
+
 > **Custom/community build.** This is a personal, community-maintained
 > build of upstream llama.cpp for one specific use case: Pascal (P100)
 > GPUs on a Debian trixie home fleet. It is *not* an official llama.cpp
 > distribution; it tracks upstream releases rather than carrying patches.
-> It should run on any Debian trixie x86-64 host, but the
-> *tested-on* infrastructure is the tree below.
+> It should run on any reasonably modern Debian trixie x86-64 host, but 
+> the *tested-on* infrastructure is the tree below.
 
 ## Tested on
 
@@ -22,11 +26,11 @@ llama.cpp binary runs on P100s, so this repo is the source of that build.
 - **Debian 13 (trixie) LXC containers** with GPU passthrough — a working
   sample config is in [`docs/lxc.conf.sample`](docs/lxc.conf.sample).
 - **2× NVIDIA Tesla P100** (Pascal, sm_60, 16 GB each).
-- Primary GGUF test target: **Qwen3.8-27B**
-  ([unsloth GGUFs](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF)),
-  Q4_K_* quants (the "biggest quant that fits" tuning is in progress).
+- Original GGUF test target: **Qwen3.8-27B**
+  ([unsloth GGUFs](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF)). The
+best quant tested that runs well in the 128k-256k context: Q4-6.
 
-## Target platform
+## Target platform supported
 
 - **CPU**: any x86-64-v3 (AVX2/FMA floor) Linux glibc ≥ 2.39 (floor = the
   build host's glibc, Ubuntu 24.04 — glibc is forward-compatible, R41);
