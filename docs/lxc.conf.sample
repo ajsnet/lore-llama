@@ -1,0 +1,47 @@
+# lxc.conf.sample — Proxmox VE 9.x LXC with dual NVIDIA Tesla P100 passthrough
+#
+# The tested-on target of this repo: a Debian 13 (trixie) LXC container
+# on a Proxmox 9.x host, given passthrough to 2× Tesla P100 (16 GB).
+#
+# How it works: the container shares the host kernel, so "GPU
+# passthrough" = (a) the NVIDIA kernel driver loaded on the Proxmox HOST
+# (it is — check `lsmod | grep nvidia` / `ls /dev/nvidia*`), and
+# (b) handing the container cgroup access to the host's /dev/nvidia*
+# nodes. The NVIDIA *userland* (driver libs, `libcuda.so.1`) is installed
+# INSIDE the container via apt — everything on these boxes installs via
+# apt, and no secrets are involved.
+#
+# DRIVER REQUIREMENT (see README / REASONING.md R35): the 580-series
+# driver (CUDA 12.9 branch). The driver branch must match the CUDA
+# toolkit the binaries were built with.
+#
+# Usage: merge into /etc/pve/lxc/<CTID>.conf (Proxmox Web UI → the
+# container's Options tab), adjusting CTID-specific values.
+
+# --- GPU passthrough ------------------------------------------------------
+# VERIFY THE MAJOR ON YOUR HOST FIRST — it is not stable across kernel
+# versions (195 is the common one):
+#   ls -l /dev/nvidia*
+lxc.cgroup2.devices.allow = c 195:*:*
+lxc.attach.items = /dev/nvidia0
+lxc.attach.items = /dev/nvidia1
+lxc.attach.items = /dev/nvidiactl
+lxc.attach.items = /dev/nvidia-uvm
+lxc.attach.items = /dev/nvidia-uvm-tools
+
+# --- ordinary container config (example; adjust to taste) -----------------
+lxc.arch = amd64
+lxc.cgroups2 = 1
+cores = 8
+memory = 32768
+swap = 0
+net0 = name=eth0,bridge=vmbr0,ip=dhcp
+rootfs = local-zfs:vm-101-disk-0,size=32G
+onboot = 1
+
+# After create/start: inside the container,
+#   apt install nvidia-driver-<580-series>
+# then confirm the driver branch inside: /proc/driver/nvidia/version, and under
+# load verify GPU use from llama-server's journal lines
+# ("CUDA0/CUDA1 ... offloaded"), never from nvidia-smi (R2: on Pascal
+# builds it is unreliable mid-inference).

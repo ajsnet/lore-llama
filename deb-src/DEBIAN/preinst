@@ -1,0 +1,20 @@
+#!/bin/sh
+# Create the 'llama' system user idempotently, before the package's files land
+# (postinst chowns them). Admins who want a different user: systemctl edit
+# llama-cpp drop-in (or apt hold + manual edits); this script never touches an
+# existing user. NO debconf prompt (a prompt-at-install design is a later
+# upgrade path, not now — see PLAN.md BLO-2).
+set -e
+
+case "$1" in
+install|upgrade)
+    id -u llama >/dev/null 2>&1 || \
+        useradd -r -d /var/lib/llama-cpp -s /usr/sbin/nologin llama
+    ;;
+*)
+    # remove: leave the user and /var/lib/llama-cpp alone (user data)
+    exit 0
+    ;;
+esac
+
+exit 0

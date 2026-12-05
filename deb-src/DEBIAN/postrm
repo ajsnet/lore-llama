@@ -1,0 +1,5 @@
+#!/bin/sh
+# Nothing to do beyond what prerm already did. The 'llama' user and the
+# /var/lib/llama-cpp state dir are deliberately kept after purge (models are
+# user data; recreating the user is one documented command, not our job here).
+exit 0

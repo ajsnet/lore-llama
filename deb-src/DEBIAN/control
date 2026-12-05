@@ -1,0 +1,42 @@
+Package: llama-cpp-pascal
+Version: @VERSION@
+Architecture: amd64
+Maintainer: ajs <ajs@example.net>
+Section: science
+Priority: optional
+Installed-Size: @INSTALLED_SIZE_KB@
+Depends: libc6 (>= 2.39), libcublas12, libgcc-s1, libstdc++6, libgomp1, libgfortran5, libssl3t64, libopenblas0-pthread | libopenblas0
+Build-Host: @BUILD_HOST@
+Description: llama.cpp full toolset (CPU/OpenBLAS + CUDA sm_60 Pascal) for P100 GPUs
+ The complete llama.cpp build — llama-cli, llama-server, llama-bench,
+ llama-quantize, llama-imatrix and all other tools from the build — with a
+ CPU (OpenBLAS) backend and a CUDA backend built for compute capability
+ 6.0 (Pascal, P100). Shared-library build: the /usr/bin tools are thin
+ binaries linking libllama/libggml under /usr/lib/llama-cpp (RUNPATH set);
+ full runtime dependency notes in /usr/share/doc/llama-cpp-pascal/
+ .
+ CUDA 13.x dropped sm_60 support, so no upstream release binary runs on
+ Pascal GPUs; this package vendors the CUDA 12.9 runtime (libcudart.so.12)
+ under /usr/lib/llama-cpp and ships a llama-cpp systemd service (unit in
+ /lib/systemd/system) running as the 'llama' system user with state in
+ /var/lib/llama-cpp. ALL server tunables live in the /etc/default/llama-cpp
+ conffile (edit it, then: systemctl restart llama-cpp); the
+ /etc/systemd/system drop-in dir is reserved for the admin.
+ .
+ Dependency notes (control files tolerate no comments — deb-src/README.md):
+ the shared build links libstdc++6/libgcc-s1/libgomp1 even on the CUDA
+ path; libgomp1 was observed missing on a clean trixie host (2026-08-26).
+ libgfortran5 is a transitive dep of libopenblas (OpenBLAS embeds Fortran
+ routines); ldd surfaces it directly on staged shared libs.
+ libssl3t64 is pulled in by llama-server (HTTPS client); the t64 transition
+ name is correct for Debian trixie (R42, 2026-08-28).
+ The libc6 floor is the build host's glibc (ubuntu-24.04 = 2.39, R41).
+ scripts/build.py --stage runs a runtime-dep gate: every ldd-visible lib
+ must be staged or named here, so this list cannot silently rot.
+ libcublas12 is a Depends, not Recommends (R43, 2026-08-29): the shared
+ build LINKS the CUDA backend (libggml.so.0 → libggml-cuda.so.0 →
+ libcublas.so.12), so every tool fails to load without it — even
+ `--version`. It lives in Debian's non-free component (12.4.x), NOT the
+ NVIDIA apt repo; hosts without non-free cannot install this package, which
+ is correct: such a box could not run it anyway.
+Homepage: https://github.com/ajsnet/llama-pascal

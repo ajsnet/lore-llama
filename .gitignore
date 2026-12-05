@@ -1,0 +1,15 @@
+
+# transient build/CI state (created at repo root = CI checkout)
+__pycache__/
+*.pyc
+src/
+build-b*/
+artifacts/
+test-results/
+.pkgstage/
+# in-progress deb packaging work (added back when it makes sense)
+deb/
+*.swp
+.debstage/
+# maintainer-local session doc (deliberately not in the public repo)
+HANDOFF.md

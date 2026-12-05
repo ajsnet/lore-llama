@@ -1,0 +1,272 @@
+# Full hosted build of llama.cpp (ONE unified binary: CPU/OpenBLAS + CUDA sm_60)
+# on a pinned GitHub-hosted Ubuntu runner, plus a `llama-cpp-pascal` .deb,
+# published in-job as a versioned PRERELEASE `nightly-b<NNN>`
+# (docs/nightly-release-design.md, REASONING.md R27/R28/R29).
+#
+# BLO-2 (REASONING.md R1): this workflow is THE build. CUDA 12.9 from
+# NVIDIA's ubuntu2404 apt repo (cuda-nvcc/cudart/crt + cublas + nvml-dev — NO driver
+# packages, headless compile for sm_60). Pascal (sm_60) support is why this
+# bespoke build exists (CUDA 13 dropped it), hence the package name.
+#
+# POLICY:
+# - triggers: workflow_dispatch ONLY (no on-push; `gh workflow run build-only`).
+# - concurrency: 1 (repo policy).
+# - no per-run artifacts (R28): the RELEASES are the distribution surface;
+#   publish is the final step of the build job, retaining the 3 newest nightly-b*.
+# - release writes under RELEASE_TOKEN (fine-grained PAT secret), in the
+#   publish step's env only. The check's nightly-existence READ also uses the
+#   PAT (R27/R29: release API reads 403 under the JWT here too). Workflow
+#   permissions stay `contents: read` everywhere.
+name: build-only
+
+on:
+  workflow_dispatch:
+    inputs:
+      llama_tag:
+        description: "llama.cpp release tag to build (default: latest b*)"
+        required: false
+        default: latest
+      rebuild:
+        description: "Rebuild + replace the nightly even if it already exists (e.g. packaging fix for an existing tag)"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: build-only
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # Gate + resolution: what is "latest b*" upstream, has this one been built
+  # as a nightly already? ~1 min, no build cost — a no-op dispatch ends here.
+  # Tag resolution is shared with scripts/build.py (resolve_latest_tag) so
+  # the check and the build cannot drift (R3: releases/latest skips prereleases
+  # and every llama.cpp b* is prerelease).
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      should_build: ${{ steps.ck.outputs.should_build }}
+      upstream_tag: ${{ steps.ck.outputs.upstream_tag }}
+      upstream_commitish: ${{ steps.ck.outputs.upstream_commitish }}
+      nightly_tag: ${{ steps.ck.outputs.nightly_tag }}
+    env:
+      GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: ck
+        env:
+          LLAMA_TAG: ${{ inputs.llama_tag || 'latest' }}
+          LLAMA_REBUILD: ${{ inputs.rebuild }}
+        run: |
+          args=""
+          [ "$LLAMA_REBUILD" = "true" ] && args="--force"
+          out=$(python3 scripts/nightly_check.py "$LLAMA_TAG" $args)
+          echo "$out"
+          printf '%s\n' "$out" \
+            | grep -E '^(should_build|upstream_tag|upstream_commitish|nightly_tag)=' \
+            >> "$GITHUB_OUTPUT"
+          [ "$(printf '%s\n' "$out" | sed -n 's/^should_build=//p')" = "true" ] \
+            || echo "::notice::check: should_build=false — $(printf '%s\n' "$out" | sed -n 's/^nightly_tag=//p') already exists; build job skipped"
+
+  build:
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    # Pinned (BLO-2 decision): ubuntu-latest migrates when Ubuntu 26.04 exits
+    # preview; the pin keeps the CUDA/codename story stable.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # UPSTREAM_TAG is the single source of the built tag: check resolved it
+      # (latest) or echoed the explicit input back — NEVER re-resolved here,
+      # or check's nightly_tag name and the actually-built tag could diverge.
+      UPSTREAM_TAG: ${{ needs.check.outputs.upstream_tag }}
+      UPSTREAM_COMMITISH: ${{ needs.check.outputs.upstream_commitish }}
+      NIGHTLY_TAG: ${{ needs.check.outputs.nightly_tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The cuda-keyring deb installs the signed repo pin + GPG key AND the
+      # sources list, codename BAKED IN from the deb's own codename (
+      # cuda-ubuntu2404-x86_64.list). No manual sources.list entry; no
+      # VERSION_CODENAME derivation — the pin in the URL is deliberate.
+      - name: Add NVIDIA CUDA repo (ubuntu2404)
+        run: |
+          curl -fsSL https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb \
+            -o /tmp/cuda-keyring.deb
+          sudo dpkg -i /tmp/cuda-keyring.deb
+          grep -r "ubuntu2404" /etc/apt/sources.list.d/ && rm -f /tmp/cuda-keyring.deb
+
+      - name: Install build deps (+ minimal CUDA 12.9 incl. cuBLAS, no driver)
+        run: |
+          sudo apt-get update -qq
+          # cuda-nvml-dev-12-9: upstream (>= b13002, seen 2026-12-05) includes
+          # <nvml.h> in ggml-cuda.cu — header-only dep, symbols dlopen'd at
+          # runtime (REASONING.md R54). No CMake toggle exists to disable it.
+          sudo apt-get install -y -qq --no-install-recommends \
+            cmake ninja-build jq curl build-essential pkg-config patchelf \
+            libopenblas-dev dpkg-dev \
+            cuda-nvcc-12-9 cuda-cudart-12-9 cuda-crt-12-9 \
+            cuda-nvml-dev-12-9 \
+            libcublas-12-9 libcublas-dev-12-9
+          /usr/local/cuda-12.9/bin/nvcc --version
+
+      # Build + smoke-test + strip + stage the full toolset to artifacts/staged/.
+      # Then delete the build tree and src/ (reclaims ~6-10 GB).  The CUDA
+      # math_functions.h header patch is intentionally NOT run — see build.py
+      # and REASONING.md R4.
+      - name: Build llama.cpp (${{ env.UPSTREAM_TAG }}) — CPU + CUDA sm_60, strip, stage
+        run: python3 scripts/build.py "${{ env.UPSTREAM_TAG }}" --stage
+
+      # Purge the large CUDA dev packages that are no longer needed after the
+      # build tree is gone.  libcublas-dev-12-9 alone is ~2.5 GB installed;
+      # together with the build tree this typically freed ~8-12 GB, keeping
+      # peak disk use well below the hosted runner limit.
+      - name: Free disk — purge large CUDA build packages
+        run: |
+          df -h .
+          sudo apt-get purge -y --auto-remove \
+            libcublas-dev-12-9 cuda-nvcc-12-9 cuda-crt-12-9 cuda-cudart-12-9 \
+            cuda-nvml-dev-12-9 \
+            || true
+          sudo apt-get clean
+          df -h .
+
+      # Assemble the distribution tarball from the staged binaries.
+      - name: Package tarball (${{ env.UPSTREAM_TAG }})
+        run: python3 scripts/build.py "${{ env.UPSTREAM_TAG }}" --package-tgz
+
+      # Pre-execution trace (R30 discipline: echo the exact call before
+      # executing it — on 32917649671 the log only showed the script
+      # source, not the expanded command that hit the API, so the failing
+      # call could not be reconstructed after the fact). Read-only; PAT
+      # (release reads 403 under the JWT here, R27/R29).
+      - name: Publish trace (pre-execution)
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          echo "NIGHTLY_TAG=[$NIGHTLY_TAG] UPSTREAM_TAG=[$UPSTREAM_TAG]"
+          echo "UPSTREAM_COMMITISH=[$UPSTREAM_COMMITISH] GITHUB_SHA=[$GITHUB_SHA]"
+          echo "GH_REPO=[$GH_REPO] GH_TOKEN_present=$([ -n "${GH_TOKEN:-}" ] && echo yes || echo no)"
+          if gh release view "$NIGHTLY_TAG" >/dev/null 2>&1; then
+            echo "branch=rerun — WILL RUN: gh release upload --clobber $NIGHTLY_TAG <tar.gz> <tar.gz.sha256> then <deb> <deb.sha256>"
+          else
+            echo "branch=create — WILL RUN: gh release create $NIGHTLY_TAG --target $GITHUB_SHA --prerelease --latest=false"
+          fi
+          echo "releases now: [$(gh release list --limit 20 --json tagName -q 'map(.tagName) | join(", ")')]"
+
+      # Create the release (if it doesn't exist) and upload the tarball, then
+      # delete it immediately to free disk before packaging the .deb.
+      # --target = $GITHUB_SHA: release tags must resolve in THIS repo (the
+      # upstream llama.cpp commit is not in our history — R28).
+      - name: Create release + upload tarball + delete tarball
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tar="llama-bins-${UPSTREAM_TAG}-cuda.tar.gz"
+          (cd artifacts && sha256sum -- "$tar" > "$tar.sha256")
+          ls -lh artifacts/
+
+          cat > release-notes.md <<EOF
+          llama.cpp ${UPSTREAM_TAG} (upstream commit ${UPSTREAM_COMMITISH}),
+          built from llama-pascal ${GITHUB_SHA}.
+          Upstream release: https://github.com/ggml-org/llama.cpp/releases/tag/${UPSTREAM_TAG}
+          CUDA 12.9 (sm_60) + OpenBLAS, GitHub-hosted ubuntu-24.04.
+          Shared-library build (R42): full toolset of thin binaries +
+          libllama/libggml under /usr/lib/llama-cpp (deb) or flat in the
+          tarball; RUNPATH set. Runtime deps documented in
+          docs/dependencies.md (deb: /usr/share/doc/llama-cpp-pascal/).
+          NOT CI-GPU-verified — GPU validation happens on the operator's
+          live fleet, not in CI (the verify lane was removed, R39);
+          CPU works headless (R25).
+          Verify: sha256sum -c <file>.sha256 for each matching pair.
+          EOF
+
+          if gh release view "$NIGHTLY_TAG" >/dev/null 2>&1; then
+            echo "rerun: $NIGHTLY_TAG exists — clobber-upload tarball"
+            gh release upload --clobber "$NIGHTLY_TAG" \
+              "artifacts/$tar" "artifacts/$tar.sha256"
+          else
+            gh release create "$NIGHTLY_TAG" --target "$GITHUB_SHA" \
+              --prerelease --latest=false \
+              --title "llama.cpp ${UPSTREAM_TAG} — sm_60 nightly (unverified)" \
+              --notes-file release-notes.md
+            gh release upload "$NIGHTLY_TAG" \
+              "artifacts/$tar" "artifacts/$tar.sha256"
+          fi
+          rm -f "artifacts/$tar" "artifacts/$tar.sha256"
+          df -h .
+
+      # Build the .deb from the still-present artifacts/staged/ tree.
+      - name: Package .deb (${{ env.UPSTREAM_TAG }})
+        run: python3 scripts/build.py "${{ env.UPSTREAM_TAG }}" --package-deb
+
+      # The deb built above runs dpkg-deb -I/-c on itself inside build.py; this
+      # step makes the BLO-2 well-formedness gate explicit and greppable.
+      - name: .deb well-formedness gate (dpkg-deb -I / -c)
+        run: |
+          deb=$(ls artifacts/llama-cpp-pascal_*.deb)
+          dpkg-deb --info "$deb" | tee deb-info.txt
+          dpkg-deb --contents "$deb" | tee deb-contents.txt
+          grep -q "llama-server" deb-contents.txt
+          grep -q "llama-cli" deb-contents.txt
+          # full toolset, not just the two starters (user requirement, R32):
+          for t in llama-bench llama-quantize llama-imatrix llama-tts llama-gguf-split; do
+            grep -q "usr/bin/$t" deb-contents.txt || { echo "MISSING: $t"; exit 1; }
+          done
+          grep -q "libcudart.so.12" deb-contents.txt
+          # R42 shared build: our libs land in /usr/lib/llama-cpp (the
+          # soname symlink line proves the chain shipped), and the
+          # dependency doc ships at the standard package-doc path.
+          grep -q "usr/lib/llama-cpp/libllama.so" deb-contents.txt
+          grep -q "usr/lib/llama-cpp/libggml-cuda.so" deb-contents.txt
+          grep -q "usr/share/doc/llama-cpp-pascal/dependencies.md" deb-contents.txt
+          grep -Eq "^\s*Depends:.*libstdc\+\+6" deb-info.txt
+          # R34 config layout: unit in /lib, conffile in /etc/default, NO
+          # shipped drop-in under /etc/systemd (that clobbered host tuning).
+          grep -q "lib/systemd/system/llama-cpp.service" deb-contents.txt
+          grep -q "etc/default/llama-cpp" deb-contents.txt
+          ! grep -q "etc/systemd" deb-contents.txt
+          dpkg-deb --ctrl-tarfile "$deb" | tar -xO ./conffiles | grep -qx "/etc/default/llama-cpp"
+          echo "deb OK: $deb"
+
+      # Upload the .deb, delete it, then prune to 3 newest nightlies (R28).
+      # The release was already created in the tarball step, so always clobber.
+      - name: Upload .deb + prune to 3 newest
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          deb=$(basename "$(ls artifacts/llama-cpp-pascal_*.deb)")
+          (cd artifacts && sha256sum -- "$deb" > "$deb.sha256")
+          gh release upload --clobber "$NIGHTLY_TAG" \
+            "artifacts/$deb" "artifacts/$deb.sha256"
+          rm -f "artifacts/$deb" "artifacts/$deb.sha256"
+          df -h .
+
+          gh release view "$NIGHTLY_TAG" --json tagName,isPrerelease,assets \
+            --jq '{tagName, isPrerelease, assets: [.assets[].name]}'
+
+          # Retention (R28): keep the 3 newest nightly-b*, delete the rest.
+          # Prefix filter + explicit numeric-tag descending sort is the
+          # invariant: final llama-cpp-b* / any other release is unreachable
+          # by this prune.
+          gh release list --limit 100 --json tagName,publishedAt \
+            | jq -r '.[] | select(.tagName | startswith("nightly-b"))
+                     | "\(.publishedAt) \(.tagName)"' \
+            | sort -r \
+            | awk -v keep=3 'NR > keep {print $2}' \
+            | while read -r old; do
+                echo "pruning old nightly: $old"
+                gh release delete "$old" --yes --cleanup-tag
+              done

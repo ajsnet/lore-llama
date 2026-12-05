@@ -1,0 +1,55 @@
+# /etc/default/llama-cpp — ALL llama-server tunables for the llama-cpp
+# systemd service. Edit here, then:  systemctl restart llama-cpp
+#
+# This is a dpkg CONFFILE (R34): an upgrade that changes it will NOT
+# clobber your edits — dpkg keeps yours and drops the maintainer's new
+# version beside it as /etc/default/llama-cpp.dpkg-dist for comparison.
+#
+# Values below are the known-good config (b10642 era).
+#
+# Model discovery (upstream docs: tools/server/README.md, "Using multiple
+# models"): in router mode llama-server finds models from THREE sources —
+# NO preset .ini files are required:
+#   1. cache:       HF-cache layout under $XDG_CACHE_HOME → auto-exposed
+#                   as <repo>:<quant> presets
+#   2. models-dir:  LLAMA_ARG_MODELS_DIR: hand-copied .gguf files, flat
+#                   (name = filename) or one SUBDIR PER MODEL
+#   3. --models-preset INI: only if you need per-model overrides
+#   Restart the service after adding a model. List cache contents any time:
+#     sudo -u llama env LD_LIBRARY_PATH=/usr/lib/llama-cpp \
+#       XDG_CACHE_HOME=/var/lib/llama-cpp/cache /usr/bin/llama-server --cache-list
+#
+# GOTCHA (verified on the test LXC 2026-08-26, b10630; REASONING.md R31): do
+# NOT set LLAMA_CACHE=/var/lib/llama-cpp/cache. The hf-cache code treats a
+# bare LLAMA_CACHE=<dir> as <dir> ITSELF, while XDG_CACHE_HOME=<dir> maps
+# to <dir>/huggingface/hub. Setting LLAMA_CACHE above an existing XDG
+# layout made the router report "0 models" even with models present.
+# Pick ONE.
+
+# --- Package layout — change ONLY if you know what you're doing ------------
+# (The unit's WorkingDirectory is also /var/lib/llama-cpp.)
+XDG_CACHE_HOME="/var/lib/llama-cpp/cache"
+LLAMA_ARG_MODELS_DIR="/var/lib/llama-cpp/models"
+
+# --- Service ----------------------------------------------------------------
+LLAMA_ARG_HOST="0.0.0.0"
+LLAMA_ARG_PORT="9931"
+LLAMA_ARG_THREADS="8"
+LLAMA_ARG_LOG_VERBOSITY="2"
+
+# --- Router -------------------------------------------------------------------
+# NOTE: the env name for --props is LLAMA_ARG_ENDPOINT_PROPS (verified in
+# b10642 --help); LLAMA_ARG_PROPS is silently ignored.
+LLAMA_ARG_MODELS_MAX="2"
+LLAMA_ARG_N_PARALLEL="1"
+LLAMA_ARG_ENDPOINT_PROPS="1"
+LLAMA_ARG_JINJA="1"
+#LLAMA_ARG_MODELS_PRESET=/var/lib/llama-cpp/preset.ini
+
+# --- Inference tuning (known-good: b10642) -----------------------------------
+LLAMA_ARG_FLASH_ATTN="on"
+LLAMA_ARG_CACHE_TYPE_K="q8_0"
+LLAMA_ARG_CACHE_TYPE_V="q8_0"
+# GPU (uncomment after P100 passthrough is proven — REASONING.md R16):
+#LLAMA_ARG_NGL="99"
+#LLAMA_ARG_TENSOR_SPLIT="100,100"

@@ -1,0 +1,31 @@
+#!/bin/sh
+# Make the canonical state dir, hand it to 'llama', and register the service
+# (ENABLE, not start — first start remains a deliberate admin action).
+set -e
+
+mkdir -p /var/lib/llama-cpp/models /var/lib/llama-cpp/cache
+chown -R llama:llama /var/lib/llama-cpp
+
+case "$1" in
+configure)
+    # The unit only appears in apt's view as 'llama-cpp.service'; the upstream
+    # llama-cpp install uses other names, so ignore that conflict explicitly.
+    # Enable tolerance (R43): `systemctl enable` only works with a RUNNING
+    # systemd. In chroot/CI environments (/run/systemd/system absent) there is
+    # no init to register with — skip with a notice. On a real host a failed
+    # enable MUST fail the install: `|| true` used to swallow it twice
+    # (service silently left unenabled, `Loaded: …; bad`).
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload
+        if [ -d /run/systemd/system ]; then
+            systemctl enable llama-cpp.service
+        else
+            echo "postinst: systemd not running (chroot/CI); skipping 'systemctl enable' — enable llama-cpp.service later." >&2
+        fi
+    fi
+    ;;
+*)
+    ;;
+esac
+
+exit 0

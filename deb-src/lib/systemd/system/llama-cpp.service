@@ -1,0 +1,44 @@
+# llama-cpp.service — llama-server for the P100s (llama-cpp-pascal package).
+#
+# Config layout (R34):
+#   unit:     /lib/systemd/system — package-owned; dpkg updates it freely
+#   tuning:   /etc/default/llama-cpp — CONFFILE; dpkg never clobbers edits
+#             (new version arrives beside yours as .dpkg-dist)
+#   drop-ins: /etc/systemd/system/llama-cpp.service.d/ is RESERVED FOR THE
+#             ADMIN — the package ships nothing there, so your drop-ins can
+#             never be touched by an upgrade
+#   state:    /var/lib/llama-cpp/{models,cache} (survives removal)
+#   cudart:   vendored at /usr/lib/llama-cpp (no NVIDIA-apt dependency)
+#   user:     'llama' system user (created by the package preinst)
+#
+# Tuning workflow: edit /etc/default/llama-cpp, then
+#   systemctl restart llama-cpp
+
+[Unit]
+Description=llama.cpp inference server (CPU + CUDA sm_60/Pascal)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=llama
+Group=llama
+# Package-internal constant (vendored CUDA runtime) — not a tuning knob,
+# deliberately kept in the unit.
+Environment="LD_LIBRARY_PATH=/usr/lib/llama-cpp"
+WorkingDirectory=/var/lib/llama-cpp
+# ALL tunables (state paths, port, host, threads, cache types, NGL, ...)
+# live in this file — single source for editing.
+EnvironmentFile=/etc/default/llama-cpp
+# --poll has no LLAMA_ARG_* env equivalent (llama-server --help) — the only
+# flag left on the command line. Everything else is env-var capable.
+ExecStart=/usr/bin/llama-server --poll 0 --sleep-idle-seconds 300
+
+Restart=on-failure
+RestartSec=3
+
+KillMode=control-group
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

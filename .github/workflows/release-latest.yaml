@@ -1,0 +1,166 @@
+# Promote a fleet-proven nightly-b* release to a FINAL llama-cpp-b* release.
+#
+# The source is the nightly RELEASE (its 4 assets), NOT a workflow run:
+# build-only uploads no run-artifacts by design (R28) — the releases ARE
+# the distribution surface. This lane is the promotion half of the two-
+# lane pipeline (docs/nightly-release-design.md §4, REASONING.md R52):
+#
+#   gh workflow run build-only        -> nightly-bNNN (prerelease)
+#   ... operator proves it on the fleet ...
+#   gh workflow run release-latest    -> llama-cpp-bNNN (final) + prune
+#
+# POLICY (same hard rules as build-only):
+# - triggers: workflow_dispatch ONLY (no on-push), concurrency 1.
+# - no rebuild: download, verify, re-upload. ~75 MB total, minutes.
+# - Retention: keep the 3 newest llama-cpp-b*, prune the rest
+#   (prefix-guarded — the two lanes never touch each other's tags;
+#   the promoted nightly is NOT deleted, its own retention handles it).
+# - Release API reads AND writes run under the RELEASE_TOKEN PAT
+#   (R27: the JWT 403s on release calls on this account — the old
+#   release.yaml's github.token was its second latent bug). PAT lives
+#   in step env: only; workflow permissions stay `contents: read`.
+name: release-latest
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "nightly-b* tag to promote (default: newest nightly-b*)"
+        required: false
+        default: ""
+
+concurrency:
+  group: release-latest
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    runs-on: ubuntu-24.04   # only needs the gh CLI; same pin as build-only
+    timeout-minutes: 15
+    steps:
+      # nightly-bNNN -> final tag llama-cpp-bNNN, plus the --target SHA
+      # (the nightly's targetCommitish = this repo's build commit; R29.4a
+      # rule: --target must resolve in THIS repo's object store).
+      - name: Resolve nightly + final tag
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="${{ inputs.tag }}"
+          if [ -z "$tag" ]; then
+            newest=$(gh release list --limit 100 --json tagName,publishedAt \
+              | jq -r '.[] | select(.tagName | startswith("nightly-b"))
+                       | "\(.publishedAt) \(.tagName)"' \
+              | sort -r)
+            [ -n "$newest" ] || { echo "FATAL: no nightly-b* releases found"; exit 1; }
+            tag=${newest%%$'\n'*}; tag=${tag#* }
+            echo "newest nightly-b*: $tag"
+          fi
+          case "$tag" in
+            nightly-b*) : ;;
+            *) echo "FATAL: not a nightly-b* tag: [$tag]"; exit 1 ;;
+          esac
+          target=$(gh release view "$tag" --json targetCommitish -q .targetCommitish)
+          [ -n "$target" ] || { echo "FATAL: empty targetCommitish for $tag"; exit 1; }
+          echo "nightly=$tag"        >> "$GITHUB_OUTPUT"
+          echo "target=$target"      >> "$GITHUB_OUTPUT"
+          echo "final=llama-cpp-${tag#nightly-}" >> "$GITHUB_OUTPUT"
+
+      # All 4 assets, bare names (build-only publishes them that way so
+      # `sha256sum -c` works next to each).
+      - name: Download nightly assets
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release download "${{ steps.resolve.outputs.nightly }}" --dir dist --clobber
+          ls -lh dist/
+
+      # The one real verification step in the pipeline: every asset must
+      # match its published checksum before it is re-stamped as a final.
+      - name: Checksum gate (sha256sum -c)
+        run: |
+          set -euo pipefail
+          cd dist
+          for f in *.sha256; do sha256sum -c "$f"; done
+          echo "all assets verified"
+
+      - name: Create final release, upload, prune to 3 newest
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          final="${{ steps.resolve.outputs.final }}"
+          nightly="${{ steps.resolve.outputs.nightly }}"
+          bver="${final#llama-cpp-}"
+          target="${{ steps.resolve.outputs.target }}"
+
+          # NOTE: heredoc content + EOF terminator must sit at this block's
+          # MINIMUM (10-space) indent — YAML strips that, and the `EOF`
+          # delimiter must then land at column 0. Do not re-indent it.
+          cat > notes.md <<EOF
+          llama.cpp ${bver} (CPU/OpenBLAS + CUDA sm_60 Pascal), unified build.
+
+          FINAL release: promoted from ${nightly} after validation on the
+          operator's live fleet (the fleet IS the validation bar, R39).
+          Built from llama-pascal ${{ steps.resolve.outputs.target }};
+          upstream release: https://github.com/ggml-org/llama.cpp/releases/tag/${bver}
+
+          Assets: .deb (or the full toolset tarball), each with a .sha256 —
+          verify with: sha256sum -c <file>.sha256
+          EOF
+
+          # R56 (2026-12-05): this RELEASE_TOKEN can create releases at
+          # $GITHUB_SHA but 403s when a release TARGETS an old commit (probe
+          # matrix: all old SHAs, and git-ref writes to them — while a second
+          # token handles them fine). So: create at $GITHUB_SHA (always
+          # works), then best-effort PATCH the target to the nightly's build
+          # commit; if the PATCH 403s the build commit still ships in the
+          # notes text (provenance kept; R29.4a's "target resolves in THIS
+          # repo" invariant still holds). If the token is ever re-scoped so
+          # old-SHA writes pass, the PATCH self-heals with no change here.
+          if ! gh release view "$final" >/dev/null 2>&1; then
+            rid=$(gh api repos/"$GH_REPO"/releases -X POST \
+              -f tag_name="$final" -f target_commitish="$GITHUB_SHA" \
+              -f name="llama.cpp ${bver} (CPU/OpenBLAS + CUDA sm_60 Pascal)" \
+              -f body="$(cat notes.md)" -q '.id') || {
+              echo "FATAL: create @ HEAD failed"; exit 1; }
+            echo "created $final id=$rid @ $GITHUB_SHA"
+            if gh api repos/"$GH_REPO"/releases/"$rid" -X PATCH \
+                -f target_commitish="$target" -q '.target_commitish' 2>&1; then
+              echo "target re-pointed to build commit $target"
+            else
+              echo "PATCH 403 (expected with current token): target stays @ HEAD; build commit is in the notes"
+            fi
+          else
+            echo "re-run: $final exists — clobber-upload only"
+          fi
+
+          gh release upload --clobber "$final" \
+            dist/*.deb dist/*.deb.sha256 dist/*.tar.gz dist/*.tar.gz.sha256
+          rm -rf dist
+          df -h .
+
+          gh release view "$final" --json tagName,isPrerelease,assets \
+            --jq '{tagName, isPrerelease, assets: [.assets[].name]}'
+
+          # Retention (R52): keep the 3 newest llama-cpp-b*, delete the
+          # rest. Prefix filter + publishedAt descending sort is the
+          # invariant: nightly-b* / any other release is unreachable by
+          # this prune (same pattern as build-only's nightly prune).
+          gh release list --limit 100 --json tagName,publishedAt \
+            | jq -r '.[] | select(.tagName | startswith("llama-cpp-b"))
+                     | "\(.publishedAt) \(.tagName)"' \
+            | sort -r \
+            | awk -v keep=3 'NR > keep {print $2}' \
+            | while read -r old; do
+                echo "pruning old final: $old"
+                gh release delete "$old" --yes --cleanup-tag
+              done

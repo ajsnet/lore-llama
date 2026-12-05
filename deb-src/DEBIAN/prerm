@@ -1,0 +1,18 @@
+#!/bin/sh
+# Stop + disable on remove. Refuse to remove --purge while state exists?
+# No: keep it simple. /var/lib/llama-cpp is conffile-free; dpkg leaves it in
+# place on remove and purges it only on purge (we ship .keep files).
+set -e
+
+case "$1" in
+remove)
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl disable llama-cpp.service || true
+        systemctl daemon-reload
+    fi
+    ;;
+*)
+    ;;
+esac
+
+exit 0
